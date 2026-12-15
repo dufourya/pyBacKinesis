@@ -2,7 +2,7 @@
 
 pyBacKinesis is an agent-based Python model of bacterial chemotaxis and kinesis in physical and chemical environments. It combines an *E. coli*-style receptor-signaling model, motor and swimming behavior, ligand consumption and secretion, environment dynamics, and optional population evolution.
 
-The repository also provides batch and live-visualization entry points, parameter overrides, post-processing, and an example SLURM job.
+The repository also provides TOML-configured batch and live-visualization entry points, Numba-accelerated kernels, parameter overrides, post-processing, an example SLURM job, and an automated test suite.
 
 
 ## Model
@@ -13,16 +13,19 @@ The simulation advances the following components at every time step:
 - `cell_bodies.py`: swimming, motor switching, rotational diffusion, ligand consumption/secretion, cell size, and pole age.
 - `worlds.py`: spatial/chemical fields, bulk flow, boundary reflections, obstacles, and reaction-diffusion dynamics.
 - `lineages.py`: population evolution or no-evolution behavior.
-- `simulate.py`: the main simulation loop, periodic recording, continuation support, and progress output.
+- `simulate.py`: the main simulation loop, Numba chunked execution for analytical worlds, periodic recording, continuation support, deterministic seeding, and progress output.
 
 The resulting objects are collected in a `simulate.results` instance and saved with `pickle`.
 
 ## Requirements
 
+Requires Python 3.11+ (for standard-library `tomllib`).
+
 Core batch-simulation dependencies:
 
 - NumPy
 - SciPy
+- Numba (optional; accelerates per-step cell updates and 3D reaction-diffusion, with automatic NumPy/SciPy fallback)
 
 Post-processing and live visualization dependencies:
 
@@ -41,36 +44,43 @@ Use Python from a virtual environment when possible.
 
 ## Quick start
 
-Run a batch simulation:
+Run a batch simulation using the settings in `config.toml`:
 
 ```bash
 python run_simulation.py
 ```
 
-The default batch setup creates 10 cells and runs for 500 simulation-time units at a 0.01 step, with a sample every 1 time unit. It currently uses `ThreadmillExponential`, `NoEvolution`, and the default `EcoliMind`/`EcoliBody` classes. The result is written to:
+The default `[simulation]` configuration in `config.toml` creates 10 cells and runs for 500 simulation-time units at a 0.01 step, sampling every 1 time unit using `ThreadmillExponential`, `NoEvolution`, and the default `EcoliMind`/`EcoliBody` classes. The result is written to:
 
 ```text
 OutputData.p
 ```
 
-Run the live PyQtGraph visualization:
+Run the live PyQtGraph visualization using `[animation]` in `config.toml`:
 
 ```bash
 python run_animation.py
 ```
 
-The live setup creates 1,000 cells and uses `BoxHillEquation` with no evolution. Closing the application stops the simulation.
+The default `[animation]` configuration creates 1,000 cells and uses `ThreadmillExponential` with `SimpleEvolution`, advancing `frame_period` steps (default `10`) per frame. Closing the application stops the simulation.
 
-## Parameter overrides
+## Configuration and parameter overrides
 
-`run_simulation.py` and `run_animation.py` accept one or more JSON configuration files:
+All run settings and optional model overrides live in `config.toml`:
+
+- `[simulation]`: `cells`, `time`, `dt`, `sample_dt`, `world`, `lineage`, `output`, and optional `seed`.
+- `[animation]`: `cells`, `dt`, `frame_period`, `world`, `lineage`, and optional `seed`.
+- `[CellMind]`, `[CellBody]`, `[World]`, `[Lineage]`: optional overrides applied to the active model classes.
+
+You can also pass a custom `.toml` file and/or one or more `.json` override files on the command line:
 
 ```bash
+python run_simulation.py custom.toml
 python run_simulation.py CellMind.json CellBody.json
 python run_animation.py CellMind.json
 ```
 
-Each file is merged into one parameter namespace. Supported top-level sections are `CellMind`, `CellBody`, `World`, and `Lineage`.
+When no `.toml` argument is provided, `config.toml` is loaded first and any `.json` files are merged on top.
 
 `CellMind.json` overrides `EcoliMind` attributes:
 
@@ -94,11 +104,11 @@ Each file is merged into one parameter namespace. Supported top-level sections a
 }
 ```
 
-Overrides are applied by `parse_override_parameters.py`. Unknown attributes are rejected by the target class. The parser also initializes missing top-level sections to `None`.
+Configuration loading and merging are handled by `parse_override_parameters.py`. Unknown attributes are rejected by the target class.
 
 ## Available environments
 
-The active world class is selected by uncommenting one constructor in `run_simulation.py` or `run_animation.py`.
+Set `world` in `config.toml` (under `[simulation]` or `[animation]`) to one of:
 
 | World class | Environment |
 | --- | --- |
@@ -112,16 +122,14 @@ The active world class is selected by uncommenting one constructor in `run_simul
 | `OpenCapillary` | Reaction-diffusion environment with a ligand source |
 | `Maze_and_Exponential` | Exponential gradients with obstacle geometry |
 
-World subclasses define dimensions, scaling, ligand fields, boundary behavior, cell seeding, and recording.
+World subclasses define dimensions, scaling, ligand fields, boundary behavior, cell seeding, and compact recording (1D/0D worlds store non-redundant profiles and expose `LigandConcentration` as a broadcast view; reaction-diffusion worlds record `float32` snapshots).
 
 ## Population behavior
 
-The lineage classes are in `lineages.py`:
+Set `lineage` in `config.toml` to one of the classes in `lineages.py`:
 
 - `NoEvolution`: keeps the original population unchanged.
-- `SimpleEvolution`: replaces cells that die or reach the configured maximum size. It transfers position and selected traits and mutates `CheY` and receptor methylation rates.
-
-To use `SimpleEvolution`, replace the `NoEvolution` constructor in an entry script with `lineages.SimpleEvolution(...)`. It accepts lineage overrides such as `SdCheY` and `SdReceptorMethylationRate`.
+- `SimpleEvolution`: replaces cells that die or reach the configured maximum size (`CellMaximunSize`). It transfers position, orientation, and receptor methylation, updates pole age and cell size, and mutates `CheY` and receptor methylation/demethylation rates. It accepts `[Lineage]` overrides such as `SdCheY` and `SdReceptorMethylationRate`.
 
 ## Recorded data
 
@@ -133,36 +141,44 @@ Batch runs store a `simulate.results` object containing:
 
 The child record objects contain periodic arrays for time, receptor signaling, methylation, motor state, position, ligand concentrations, cell size, pole age, and lineage state where applicable.
 
-Use `simulate.continue_simulation()` from Python to continue a previous result. `analysis.concatenate_results()` can join compatible recordings from multiple runs.
+Use `simulate.continue_simulation()` from Python to continue a previous result. `analysis.concatenate_results()` joins compatible recordings from multiple runs.
 
 ## Post-processing
 
-To analyze the batch output, update `plot.py` to load the saved file name, or rename/copy `OutputData.p` to `Results_0.p`, then run:
+Run post-processing on the saved output (`Results_0.p` if present, otherwise `OutputData.p`):
 
 ```bash
 python plot.py
 ```
 
-`plot.py` currently loads `Results_0.p`, prints `analysis.calculate_mean_drift_velocity(Results)`, and calls `analysis.plot_results(Results)`.
+`plot.py` prints `analysis.calculate_mean_drift_velocity(Results)` and calls `analysis.plot_results(Results)`.
 
 `analysis.plot_results()` creates PNG files for:
 
-- ligand concentrations;
-- adapted and current methylation;
-- cluster relative and total activity;
-- motor free energy;
-- cell trajectories and final positions;
-- world ligand fields;
-- world obstacles;
-- CheY distributions;
-- receptor methylation-rate distributions;
-- CheY versus receptor methylation-rate scatter plots.
+- ligand concentrations (`plot_LigandConcentration.png`);
+- adapted and current methylation (`plot_MethylationAdapted.png`, `plot_MethylationState.png`);
+- cluster relative and total activity (`plot_ClusterRelativeActivity.png`, `plot_ClusterTotalActivity.png`);
+- motor free energy (`plot_MotorG.png`);
+- cell trajectories and final positions (`plot_CellTrajectory.png`, `plot_FinalCellPosition.png`);
+- world ligand fields (`plot_WorldLigandConcentration.png`);
+- world obstacles (`plot_WorldObstacles.png`);
+- CheY distributions (`plot_Distribution_CheY.png`);
+- receptor methylation-rate distributions (`plot_Distribution_ReceptorMethylationRate.png`);
+- CheY versus receptor methylation-rate scatter plots (`plot_Scatter_CheY_ReceptorMethylationRate.png`).
 
-`analysis.concatenate_results()` combines compatible multi-run record arrays, and `analysis.calculate_mean_drift_velocity()` is reserved for drift-velocity analysis.
+`analysis.concatenate_results()` combines compatible multi-run record arrays, and `analysis.calculate_mean_drift_velocity()` computes mean drift velocity over the recorded time span.
+
+## Testing
+
+Run the unit and integration test suite:
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## HPC / cluster usage
 
-`hpc_job.sb` is an example SLURM batch script with one task, one CPU, 16 GB per CPU, and a four-hour limit. From the directory containing the repository, submit it with:
+`hpc_job.sb` is an example SLURM batch script requesting one task, 4 CPUs, 2 GB per CPU, and a four-hour limit. From the directory containing the repository, submit it with:
 
 ```bash
 sbatch hpc_job.sb
@@ -174,46 +190,46 @@ The script runs:
 python run_simulation.py CellMind.json CellBody.json
 ```
 
-Adjust `--time`, `--mem-per-cpu`, the Python executable, and configuration file names for your cluster.
+Adjust `--time`, `--cpus-per-task`, `--mem-per-cpu`, the Python executable, and configuration file names for your cluster.
 
 ## Live visualization
 
-`run_animation.py` creates a six-panel PyQtGraph window showing:
+`run_animation.py` creates an eight-panel PyQtGraph window showing:
 
-- the first and second ligand fields;
-- cell positions and obstacles;
+- the first and second ligand fields (`Gradient 1`, `Gradient 2`);
+- cell positions and obstacles (`Cells`);
 - CheY versus methylation rate;
-- receptor methylation-rate distributions;
-- position versus receptor methylation;
+- receptor methylation-rate 1 versus 2;
+- X position versus receptor methylation;
 - CheY versus CheYp;
 - pole age versus cell size.
 
-The frame period is configurable in `run_animation.py`; the default advances the model every timer tick and redraws every 10 frames.
+`frame_period` is set in `config.toml` (`[animation]`); each timer tick advances `frame_period` simulation steps and updates the plots with mouse pan/zoom locked.
 
 ## Repository layout
 
 | File | Purpose |
 | --- | --- |
-| `run_simulation.py` | Configures and runs a batch simulation and writes `OutputData.p` |
-| `run_animation.py` | Configures and opens the live PyQtGraph simulation |
-| `simulate.py` | Simulation loop, continuation, progress display, and result container |
+| `config.toml` | Default simulation, animation, and parameter override configuration |
+| `run_simulation.py` | Loads TOML/JSON config, runs a batch simulation, and writes the output pickle |
+| `run_animation.py` | Loads TOML/JSON config and opens the live PyQtGraph simulation |
+| `simulate.py` | Simulation loop, Numba chunked runner, continuation, seeding, progress bar, and result container |
 | `cell_minds.py` | Cell signaling and receptor methylation model |
 | `cell_bodies.py` | Cell motor, swimming, morphology, and recording model |
 | `worlds.py` | Physical, chemical, flow, boundary, and obstacle environments |
 | `lineages.py` | Evolution and no-evolution population rules |
 | `animate.py` | Live PyQtGraph window and plot updates |
 | `analysis.py` | Batch plotting, result concatenation, and drift analysis |
-| `plot.py` | Example script that loads and plots a saved result |
-| `parse_override_parameters.py` | JSON parameter-file parser and attribute container |
+| `plot.py` | Loads `Results_0.p` or `OutputData.p` and runs drift/plot analysis |
+| `parse_override_parameters.py` | TOML/JSON configuration parser and attribute container |
 | `CellMind.json` | Example CheY and methylation-noise overrides |
 | `CellBody.json` | Example motor-energy and cell-size overrides |
 | `requirements.txt` | Python dependencies |
 | `hpc_job.sb` | Example SLURM batch submission script |
-| `run.sh` | Legacy local macOS/absolute-path command example |
+| `run.sh` | Portable wrapper script that runs `run_simulation.py` and `plot.py` |
+| `tests/test_pybackinesis.py` | Automated unit and integration tests |
 | `LICENSE` | GNU General Public License v3 |
 | `__init__.py` | Marks the repository directory as a Python package |
-
-`run.sh` contains machine-specific absolute paths and references `run.py`, which is not part of this repository. It is a legacy example rather than a portable entry point.
 
 
 ## License
