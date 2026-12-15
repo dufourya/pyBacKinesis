@@ -49,7 +49,7 @@ def plot_results(Results):
     fig, ax = plt.subplots()
     ax.plot(body_t, body_rec.MotorG[::10, :].T, alpha=0.5, linewidth=0.5)
     ax.axis('on')
-    _save_and_close(fig, 'plot_MortorG.png')
+    _save_and_close(fig, 'plot_MotorG.png')
 
     fig, ax = plt.subplots()
     ax.plot(body_rec.Position[:, 0, :].T, body_rec.Position[:, 1, :].T, alpha=0.5, linewidth=0.5)
@@ -131,4 +131,8 @@ def concatenate_results(*ResultsList):
 
 
 def calculate_mean_drift_velocity(Results):
-    return np.mean((Results.CellBody.Records.Position[:, :, -1] - Results.CellBody.Records.Position[:, :, 0]) / Results.Clock, axis=0)
+    time = Results.CellBody.Records.Time
+    elapsed = float(time[-1] - time[0]) if time.size > 1 else 0.0
+    if elapsed <= 0.0:
+        elapsed = Results.Clock
+    return np.mean((Results.CellBody.Records.Position[:, :, -1] - Results.CellBody.Records.Position[:, :, 0]) / elapsed, axis=0)

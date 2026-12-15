@@ -10,47 +10,65 @@ Setup and run a simulation of agent-based bacterial chemotaxis in physically and
 The output of the simulation is displayed but not recorded and saved.
 """
 
+"""External libraries"""
+import sys
+
 """Internal libraries"""
 import cell_minds
 import cell_bodies
 import worlds
 import lineages
 import animate
+import simulate
 import parse_override_parameters
 
-"""External libraries"""
-import sys
+WORLD_CLASSES = {
+    "OpenCapillary": worlds.OpenCapillary,
+    "StepLigand": worlds.StepLigand,
+    "BoxExponential": worlds.BoxExponential,
+    "ThreadmillLinear": worlds.ThreadmillLinear,
+    "ThreadmillExponential": worlds.ThreadmillExponential,
+    "BoxLinear": worlds.BoxLinear,
+    "BoxHillEquation": worlds.BoxHillEquation,
+    "Maze_and_Diffusion": worlds.Maze_and_Diffusion,
+    "Maze_and_Exponential": worlds.Maze_and_Exponential,
+}
 
-def main():
-    
-    """Parameters for simulation"""  
-    CELL_NUMBER = 1000
-    SIMULATION_TIME_STEP = 0.01
+LINEAGE_CLASSES = {
+    "NoEvolution": lineages.NoEvolution,
+    "SimpleEvolution": lineages.SimpleEvolution,
+}
 
-    """Parameters for data recording"""    
+
+def main(config_files=None):
+    if config_files is None:
+        config_files = sys.argv[1:]
+
+    config = parse_override_parameters.load_config(config_files)
+    anim_cfg = config.animation
+
+    if anim_cfg.seed is not None:
+        simulate.set_seed(anim_cfg.seed)
+
+    """Parameters for simulation"""
+    CELL_NUMBER = int(anim_cfg.cells)
+    SIMULATION_TIME_STEP = float(anim_cfg.dt)
+
+    """Parameters for data recording"""
     SampleInterval = 0
     SampleNumber = 1
 
-    """Import additional parameters"""
-    override_parameters = parse_override_parameters.parse_json(sys.argv[1:])
-    
     """Initialize classes to build the simulation"""
-    CellMind = cell_minds.EcoliMind(CELL_NUMBER,SampleNumber,SampleInterval,override_parameters.CellMind)        # chemotaxis signaling pathway based on Escherichia coli
-    CellBody = cell_bodies.EcoliBody(CELL_NUMBER,SampleNumber,SampleInterval,override_parameters.CellBody)       # agent cell behavior based on Escherichia coli
-    # Lineage = lineages.SimpleEvolution(CELL_NUMBER,SampleNumber,SampleInterval)   # simple rules for evolution by natural selection based on cell performance
-    Lineage = lineages.NoEvolution(CELL_NUMBER,SampleNumber,SampleInterval,override_parameters.Lineage)         # no evolution of the original agent cell population
-    # World    = worlds.OpenCapillary(SampleNumber,SampleInterval)                  # defines a capillary environment with 1 open side and reaction-diffusion dynamics
-    # World    = worlds.StepLigand(SampleNumber,SampleInterval)                     # defines simple environment with a sudden change of chemical signals after some time
-    # World    = worlds.BoxExponential(SampleNumber,SampleInterval)                 # defines a closed box with exponentail chemical gradients
-    # World    = worlds.ThreadmillExponential(SampleNumber,SampleInterval)            # defines a closed box with exponentail chemical gradients and bulk flow
-    # World    = worlds.BoxLinear(SampleNumber,SampleInterval)                      # defines a closed box with linear chemical gradients
-    World    = worlds.BoxHillEquation(SampleNumber,SampleInterval)                # defines a closed box with sigmoidal chemical gradients
-    # World    = worlds.Maze_and_Diffusion(SampleNumber,SampleInterval)             # defines a closed box with reaction-diffusion dynamics and physical obstacles
-    # World    = worlds.Maze_and_Exponential(SampleNumber,SampleInterval)           # defines a closed box with exponentail chemical gradients and physical obstacles
+    CellMind = cell_minds.EcoliMind(CELL_NUMBER, SampleNumber, SampleInterval, config.CellMind)
+    CellBody = cell_bodies.EcoliBody(CELL_NUMBER, SampleNumber, SampleInterval, config.CellBody)
+    Lineage = LINEAGE_CLASSES[anim_cfg.lineage](CELL_NUMBER, SampleNumber, SampleInterval, config.Lineage)
+    World = WORLD_CLASSES[anim_cfg.world](SampleNumber, SampleInterval, config.World)
 
     """Run live animation of the simulation"""
-    FRAME_PERIOD = round(100/10)
-    animate.start_animation(CellMind,CellBody,World,Lineage,SIMULATION_TIME_STEP,FRAME_PERIOD)
+    FRAME_PERIOD = int(anim_cfg.frame_period)
+    animate.start_animation(
+        CellMind, CellBody, World, Lineage, SIMULATION_TIME_STEP, FRAME_PERIOD
+    )
 
 
 if __name__ == "__main__":

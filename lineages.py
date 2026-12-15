@@ -11,6 +11,12 @@ import numpy as np
 rng = np.random.default_rng()
 
 
+def set_seed(seed):
+    """Reset the module RNG with a deterministic seed."""
+    global rng
+    rng = np.random.default_rng(seed)
+
+
 class LineageRecords:
 
     def __init__(self, CellNumber, SampleNumber, SampleInterval):
@@ -30,10 +36,11 @@ class SimpleEvolution:
         self.Records = LineageRecords(CellNumber, SampleNumber, SampleInterval)
         self.BirthIndices = None
         self.DeathIndices = None
+        self.HasMutated = False
         self.SdCheY = 0.5
         self.SdReceptorMethylationRate = 0.25
         # self.RespawnPosition = 0.25
-        if not(Override is None):
+        if Override is not None:
             print('Overriding parameters in Lineages!')
             self.override_parameters(Override)
 
@@ -58,7 +65,15 @@ class SimpleEvolution:
         self.DeathIndices = np.nonzero(DyingCells)[0]
         Difference = len(self.BirthIndices) - len(self.DeathIndices)
         if Difference > 0:
-            self.DeathIndices = np.concatenate([self.DeathIndices, rng.integers(0, CellBody.CellNumber, Difference)])
+            available = np.ones(CellBody.CellNumber, dtype=bool)
+            available[self.BirthIndices] = False
+            available[self.DeathIndices] = False
+            pool = np.nonzero(available)[0]
+            if pool.size >= Difference:
+                extra = rng.choice(pool, size=Difference, replace=False)
+            else:
+                extra = rng.integers(0, CellBody.CellNumber, Difference)
+            self.DeathIndices = np.concatenate([self.DeathIndices, extra])
         elif Difference < 0:
             self.BirthIndices = np.concatenate([self.BirthIndices, rng.integers(0, CellBody.CellNumber, -Difference)])
 
@@ -69,6 +84,9 @@ class SimpleEvolution:
         # CellBody.Position[birth_idx, 0] = World.Dimensions[0] * self.RespawnPosition
         # CellBody.Position[death_idx, 0] = World.Dimensions[0] * self.RespawnPosition
         CellBody.Position[death_idx, :] = CellBody.Position[birth_idx, :]
+        CellBody.QuaternionOrientation[death_idx, :] = CellBody.QuaternionOrientation[birth_idx, :]
+        CellBody.OrientationXYZ[death_idx, :] = CellBody.OrientationXYZ[birth_idx, :]
+        CellMind.Methylation[death_idx, :] = CellMind.Methylation[birth_idx, :]
         CellMind.CheY[death_idx] = CellMind.CheY[birth_idx] + (rng.random(n_events) - 0.5) * self.SdCheY
         np.clip(CellMind.CheY, 1e-12, None, out=CellMind.CheY)
         CellMind.ReceptorMethylationRate[death_idx, :] = CellMind.ReceptorMethylationRate[birth_idx, :] * np.exp(
@@ -82,8 +100,6 @@ class SimpleEvolution:
                 * (1.0 - eq)
                 / (eq * (eq * (CellMind.DemethylationActivationFactor - 1.0) + 1.0))
             )
-        # CellMind.ResetReceptorMethylation[death_idx] = True
-        # CellMind.ResetReceptorMethylation[birth_idx] = True
         CellBody.CellPoleAge[death_idx, :] = CellBody.CellPoleAge[birth_idx, :]
         CellBody.CellPoleAge[death_idx, 0] = 0
         CellBody.CellPoleAge[birth_idx, 1] = 0
@@ -91,6 +107,7 @@ class SimpleEvolution:
         CellBody.LigandConsumedIntegrated[death_idx, :] = 0
         CellBody.CellSize[birth_idx] = 1
         CellBody.CellSize[death_idx] = 1
+        self.HasMutated = True
 
     def override_parameters(self, Override):
         for item in vars(Override):

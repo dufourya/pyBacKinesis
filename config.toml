@@ -1,0 +1,30 @@
+[simulation]
+cells = 10
+time = 500.0
+dt = 0.01
+sample_dt = 1.0
+world = "ThreadmillExponential"
+lineage = "NoEvolution"
+output = "OutputData.p"
+# seed = 42
+
+[animation]
+cells = 1000
+dt = 0.01
+frame_period = 100
+world = "ThreadmillExponential"
+lineage = "SimpleEvolution"
+# seed = 42
+
+# Optional model parameter overrides (uncomment or edit as needed)
+[CellMind]
+# CheY = 5
+# MethylationNoiseSigma = 0.1
+
+[CellBody]
+# MotorEnergy = 40
+# CellMaximunSize = 2.5
+
+[World]
+
+[Lineage]

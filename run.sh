@@ -1,2 +1,5 @@
-/Users/yanndufour/GitLab/Simulate_Azo/.venv/bin/python /Users/yanndufour/GitLab/Simulate_Azo/run.py
-/Users/yanndufour/GitLab/Simulate_Azo/.venv/bin/python /Users/yanndufour/GitLab/Simulate_Azo/plot.py
+#!/usr/bin/env bash
+set -euo pipefail
+
+python run_simulation.py "$@"
+python plot.py

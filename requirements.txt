@@ -1,6 +1,7 @@
 numpy
-PyQt5
-PyQt5-sip
-pyqtgraph
 scipy
 matplotlib
+pyqtgraph
+PyQt5
+PyQt5-sip
+numba

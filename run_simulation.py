@@ -11,9 +11,9 @@ The output of the simulation, which contains records of many parameters, is save
 """
 
 """External libraries"""
+import sys
 import time
 import pickle
-import sys
 
 """Internal libraries"""
 import cell_minds
@@ -23,36 +23,51 @@ import lineages
 import simulate
 import parse_override_parameters
 
-def main():
+WORLD_CLASSES = {
+    "OpenCapillary": worlds.OpenCapillary,
+    "StepLigand": worlds.StepLigand,
+    "BoxExponential": worlds.BoxExponential,
+    "ThreadmillLinear": worlds.ThreadmillLinear,
+    "ThreadmillExponential": worlds.ThreadmillExponential,
+    "BoxLinear": worlds.BoxLinear,
+    "BoxHillEquation": worlds.BoxHillEquation,
+    "Maze_and_Diffusion": worlds.Maze_and_Diffusion,
+    "Maze_and_Exponential": worlds.Maze_and_Exponential,
+}
 
-    """Parameters for simulation"""    
-    CELL_NUMBER             = 10
-    TOTAL_SIMULATION_TIME   = 500
-    SIMULATION_TIME_STEP    = 0.01
-    COLLECTION_TIME_STEP    = 1
-    PICKLE_FILE_NAME        = "OutputData.p"
+LINEAGE_CLASSES = {
+    "NoEvolution": lineages.NoEvolution,
+    "SimpleEvolution": lineages.SimpleEvolution,
+}
 
-    """Parameters for data recording"""    
-    SampleInterval  = int(COLLECTION_TIME_STEP/SIMULATION_TIME_STEP)
-    SampleNumber    = int(TOTAL_SIMULATION_TIME/COLLECTION_TIME_STEP)
-    StepNumber      = int(TOTAL_SIMULATION_TIME/SIMULATION_TIME_STEP)
 
-    """Import additional parameters"""
-    override_parameters = parse_override_parameters.parse_json(sys.argv[1:])
+def main(config_files=None):
+    if config_files is None:
+        config_files = sys.argv[1:]
+
+    config = parse_override_parameters.load_config(config_files)
+    sim_cfg = config.simulation
+
+    if sim_cfg.seed is not None:
+        simulate.set_seed(sim_cfg.seed)
+
+    """Parameters for simulation"""
+    CELL_NUMBER = int(sim_cfg.cells)
+    TOTAL_SIMULATION_TIME = float(sim_cfg.time)
+    SIMULATION_TIME_STEP = float(sim_cfg.dt)
+    COLLECTION_TIME_STEP = float(sim_cfg.sample_dt)
+    PICKLE_FILE_NAME = sim_cfg.output
+
+    """Parameters for data recording"""
+    SampleInterval = int(COLLECTION_TIME_STEP / SIMULATION_TIME_STEP)
+    SampleNumber = int(TOTAL_SIMULATION_TIME / COLLECTION_TIME_STEP)
+    StepNumber = int(TOTAL_SIMULATION_TIME / SIMULATION_TIME_STEP)
 
     """Initialize classes to build the simulation"""
-    CellMind = cell_minds.EcoliMind(CELL_NUMBER,SampleNumber,SampleInterval,override_parameters.CellMind)        # chemotaxis signaling pathway based on Escherichia coli
-    CellBody = cell_bodies.EcoliBody(CELL_NUMBER,SampleNumber,SampleInterval,override_parameters.CellBody)       # agent cell behavior based on Escherichia coli
-    # Lineage = lineages.SimpleEvolution(CELL_NUMBER,SampleNumber,SampleInterval)   # simple rules for evolution by natural selection based on cell performance
-    Lineage = lineages.NoEvolution(CELL_NUMBER,SampleNumber,SampleInterval,override_parameters.Lineage)         # no evolution of the original agent cell population
-    # World    = worlds.OpenCapillary(SampleNumber,SampleInterval)                  # defines a capillary environment with 1 open side and reaction-diffusion dynamics
-    # World    = worlds.StepLigand(SampleNumber,SampleInterval)                     # defines simple environment with a sudden change of chemical signals after some time
-    # World    = worlds.BoxExponential(SampleNumber,SampleInterval)                 # defines a closed box with exponentail chemical gradients
-    World    = worlds.ThreadmillExponential(SampleNumber,SampleInterval)            # defines a closed box with exponentail chemical gradients and bulk flow
-    # World    = worlds.BoxLinear(SampleNumber,SampleInterval)                      # defines a closed box with linear chemical gradients
-    # World    = worlds.BoxHillEquation(SampleNumber,SampleInterval)                # defines a closed box with sigmoidal chemical gradients
-    # World    = worlds.Maze_and_Diffusion(SampleNumber,SampleInterval)             # defines a closed box with reaction-diffusion dynamics and physical obstacles
-    # World    = worlds.Maze_and_Exponential(SampleNumber,SampleInterval)           # defines a closed box with exponentail chemical gradients and physical obstacles
+    CellMind = cell_minds.EcoliMind(CELL_NUMBER, SampleNumber, SampleInterval, config.CellMind)
+    CellBody = cell_bodies.EcoliBody(CELL_NUMBER, SampleNumber, SampleInterval, config.CellBody)
+    Lineage = LINEAGE_CLASSES[sim_cfg.lineage](CELL_NUMBER, SampleNumber, SampleInterval, config.Lineage)
+    World = WORLD_CLASSES[sim_cfg.world](SampleNumber, SampleInterval, config.World)
 
     """Run the simulation and save records"""
     t0 = time.time()
@@ -61,13 +76,6 @@ def main():
     print(t1 + " seconds")
     with open(PICKLE_FILE_NAME, "wb") as f:
         pickle.dump(Results_0, f, protocol=pickle.HIGHEST_PROTOCOL)
-
-    # """Continue the simulation from the previous state and save records"""
-    # t0 = time.time()
-    # Results_1 = simulate.continue_simulation(Results_0, StepNumber)
-    # t1 = str(int(time.time() - t0))
-    # print(t1 + " seconds")
-    # pickle.dump(Results_1,open( "Results_1.p", "wb" ))
 
 
 if __name__ == "__main__":
