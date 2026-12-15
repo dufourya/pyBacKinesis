@@ -7,9 +7,8 @@ def parse_json(json_files):
     if json_files:
         print('Imported override parameters from files:')
         for json_file_name in json_files:
-            json_file = open(json_file_name)
-            dict_parameters.update(json.load(json_file))
-            json_file.close()
+            with open(json_file_name) as json_file:
+                dict_parameters.update(json.load(json_file))
             print("\t" + json_file_name)
     return Parameters(dict_parameters)
 

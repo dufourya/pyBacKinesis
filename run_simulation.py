@@ -59,7 +59,8 @@ def main():
     Results_0 = simulate.start_simulation(CellMind, CellBody, World, Lineage, StepNumber, SIMULATION_TIME_STEP)
     t1 = str(int(time.time() - t0))
     print(t1 + " seconds")
-    pickle.dump(Results_0,open(PICKLE_FILE_NAME , "wb" ))
+    with open(PICKLE_FILE_NAME, "wb") as f:
+        pickle.dump(Results_0, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     # """Continue the simulation from the previous state and save records"""
     # t0 = time.time()

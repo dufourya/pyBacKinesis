@@ -11,71 +11,131 @@ import numpy as np
 
 rng = np.random.default_rng()
 
+
 class CellMind:
   def __init__(self, CellNumber, SampleNumber, SampleInterval):
     self.CellNumber = CellNumber
     self.Records = MindRecords(CellNumber, self.ReceptorNumber, SampleNumber, SampleInterval)
 
-    #initialize cell state
+    # Normalize scalar overrides to per-cell arrays so downstream evolution/plotting always work
+    if np.ndim(self.CheY) == 0:
+      self.CheY = np.full(CellNumber, float(self.CheY), dtype=np.float64)
+    if np.ndim(self.ReceptorMethylationRate) == 0:
+      self.ReceptorMethylationRate = np.full(
+        (CellNumber, self.ReceptorNumber), float(self.ReceptorMethylationRate), dtype=np.float64
+      )
+      self.ReceptorDemethylationRate = self.ReceptorMethylationRate * (1 - self.ClusterRelativeActivityEquilibrium[None, :]) / (
+        self.ClusterRelativeActivityEquilibrium[None, :] * (self.ClusterRelativeActivityEquilibrium[None, :] * (self.DemethylationActivationFactor - 1) + 1)
+      )
+
+    # initialize cell state
     self.LigandConcentration = np.zeros((CellNumber, self.ReceptorNumber))
     self.Methylation = np.zeros((CellNumber, self.ReceptorNumber))
     self.MethylationAdapted = np.zeros((CellNumber, self.ReceptorNumber))
-    self.ResetReceptorMethylation = np.ones((CellNumber, self.ReceptorNumber), dtype = np.bool)
+    self.ResetReceptorMethylation = np.ones((CellNumber, self.ReceptorNumber), dtype=bool)
     self.ClusterFreeEnergy = np.zeros((CellNumber, self.ReceptorNumber))
     self.ClusterRelativeActivity = np.zeros((CellNumber, self.ReceptorNumber))
     self.ClusterTotalRelativeActivity = np.zeros(CellNumber)
     self.CheYp = np.zeros(CellNumber)
-    
+
+    # Precomputed constants and scratch buffers to avoid per-step allocations
+    self._inv_K_inactive = (1.0 / self.ReceptorInactiveBindingConst)[None, :, :]
+    self._inv_K_active = (1.0 / self.ReceptorActiveBindingConst)[None, :, :]
+    self._adaptation_coeff = ((self.ReceptorCooperativity / self.ReceptorEnergyActive) * self.ReceptorProportions)[None, :]
+    self._methylation_eq = self.ReceptorMethylationEquilibrium[None, :]
+    self._free_energy_offset = (
+      self.ReceptorProportions * (self.ReceptorEnergyInactive + self.ReceptorEnergyActive * self.ReceptorMethylationEquilibrium)
+    )[None, :]
+    self._free_energy_slope = (self.ReceptorProportions * self.ReceptorEnergyActive)[None, :]
+    self._demeth_act_minus_one = self.DemethylationActivationFactor - 1.0
+
+    ligand_num = self.ReceptorInactiveBindingConst.shape[1]
+    self._ratio_buf = np.empty((CellNumber, self.ReceptorNumber, ligand_num), dtype=np.float64)
+    self._denom_buf = np.empty((CellNumber, self.ReceptorNumber, ligand_num), dtype=np.float64)
+    self._sum_log_buf = np.empty((CellNumber, self.ReceptorNumber), dtype=np.float64)
+    self._meth_buf = np.empty((CellNumber, self.ReceptorNumber), dtype=np.float64)
+    self._demeth_buf = np.empty((CellNumber, self.ReceptorNumber), dtype=np.float64)
+    self._demeth_factor_buf = np.empty(CellNumber, dtype=np.float64)
+
   def update(self, CellBody, World, SimulationTimeStep):
     self.update_world_signal(CellBody, World)
     self.update_signaling_activity()
     self.update_receptor_methylation(SimulationTimeStep)
 
   def record(self, Clock):
-    self.Records.Time[self.Records.Iterator] = Clock
-    self.Records.LigandConcentration[:,:,self.Records.Iterator] = self.LigandConcentration
-    self.Records.MethylationState[:,:,self.Records.Iterator] = self.Methylation
-    self.Records.MethylationAdapted[:,:,self.Records.Iterator] = self.MethylationAdapted
-    self.Records.ClusterRelativeActivity[:,:,self.Records.Iterator] = self.ClusterRelativeActivity
-    self.Records.ClusterTotalRelativeActivity[:,self.Records.Iterator] = self.ClusterTotalRelativeActivity
-    self.Records.ReceptorMethylationRate[:,:,self.Records.Iterator] = self.ReceptorMethylationRate
-    self.Records.CheY[:,self.Records.Iterator] = self.CheY
-    self.Records.Iterator += 1
+    it = self.Records.Iterator
+    self.Records.Time[it] = Clock
+    self.Records.LigandConcentration[:, :, it] = self.LigandConcentration
+    self.Records.MethylationState[:, :, it] = self.Methylation
+    self.Records.MethylationAdapted[:, :, it] = self.MethylationAdapted
+    self.Records.ClusterRelativeActivity[:, :, it] = self.ClusterRelativeActivity
+    self.Records.ClusterTotalRelativeActivity[:, it] = self.ClusterTotalRelativeActivity
+    self.Records.ReceptorMethylationRate[:, :, it] = self.ReceptorMethylationRate
+    self.Records.CheY[:, it] = self.CheY
+    self.Records.Iterator = it + 1
 
   def update_world_signal(self, CellBody, World):
     self.LigandConcentration = World.get_ligand_concentration(CellBody)
 
   def update_signaling_activity(self):
-    self.MethylationAdapted = self.ReceptorMethylationEquilibrium[None,:] - (self.ReceptorCooperativity/self.ReceptorEnergyActive[None,:]) \
-      * (self.ReceptorProportions[None,:] * np.sum(np.log((1 + self.LigandConcentration[:,:,None] / self.ReceptorInactiveBindingConst[None,:,:]) / \
-        (1 + self.LigandConcentration[:,:,None] / self.ReceptorActiveBindingConst[None,:,:])), axis = 2))
-    #reset methylation state if required
-    self.Methylation[self.ResetReceptorMethylation] = self.MethylationAdapted[self.ResetReceptorMethylation]
-    self.ResetReceptorMethylation = self.ResetReceptorMethylation * False
-    self.ClusterFreeEnergy = self.ReceptorProportions[None,:] * \
-      (self.ReceptorEnergyInactive[None,:] + self.ReceptorEnergyActive[None,:] * \
-        (self.ReceptorMethylationEquilibrium[None,:] + self.Methylation - self.MethylationAdapted))
-    self.ClusterRelativeActivity = 1 / (1 + np.exp(self.ClusterFreeEnergy))
-    self.ClusterTotalRelativeActivity = 1 / (1 + np.exp(np.sum(self.ClusterFreeEnergy, axis = 1)))
-    self.CheYp = self.CheY * self.ClusterTotalRelativeActivity
-  
+    lig = self.LigandConcentration[:, :, None]
+    np.multiply(lig, self._inv_K_inactive, out=self._ratio_buf)
+    self._ratio_buf += 1.0
+    np.multiply(lig, self._inv_K_active, out=self._denom_buf)
+    self._denom_buf += 1.0
+    self._ratio_buf /= self._denom_buf
+    np.log(self._ratio_buf, out=self._ratio_buf)
+    np.sum(self._ratio_buf, axis=2, out=self._sum_log_buf)
+    np.multiply(self._sum_log_buf, self._adaptation_coeff, out=self.MethylationAdapted)
+    np.subtract(self._methylation_eq, self.MethylationAdapted, out=self.MethylationAdapted)
+
+    # reset methylation state if required
+    if self.ResetReceptorMethylation.any():
+      self.Methylation[self.ResetReceptorMethylation] = self.MethylationAdapted[self.ResetReceptorMethylation]
+      self.ResetReceptorMethylation.fill(False)
+
+    np.subtract(self.Methylation, self.MethylationAdapted, out=self.ClusterFreeEnergy)
+    self.ClusterFreeEnergy *= self._free_energy_slope
+    self.ClusterFreeEnergy += self._free_energy_offset
+
+    np.exp(self.ClusterFreeEnergy, out=self.ClusterRelativeActivity)
+    self.ClusterRelativeActivity += 1.0
+    np.reciprocal(self.ClusterRelativeActivity, out=self.ClusterRelativeActivity)
+
+    np.sum(self.ClusterFreeEnergy, axis=1, out=self.ClusterTotalRelativeActivity)
+    np.exp(self.ClusterTotalRelativeActivity, out=self.ClusterTotalRelativeActivity)
+    self.ClusterTotalRelativeActivity += 1.0
+    np.reciprocal(self.ClusterTotalRelativeActivity, out=self.ClusterTotalRelativeActivity)
+
+    np.multiply(self.CheY, self.ClusterTotalRelativeActivity, out=self.CheYp)
+
   def update_receptor_methylation(self, SimulationTimeStep):
-    #update receptor Methylation adaptation
-    self.Methylation += SimulationTimeStep * ( \
-      self.ReceptorMethylationRate * (1 - self.ClusterRelativeActivity) - \
-        self.ClusterRelativeActivity * self.ReceptorDemethylationRate * \
-          (self.ClusterTotalRelativeActivity[:,None] * (self.DemethylationActivationFactor - 1) + 1))
+    # update receptor Methylation adaptation
+    np.subtract(1.0, self.ClusterRelativeActivity, out=self._meth_buf)
+    self._meth_buf *= self.ReceptorMethylationRate
+
+    np.multiply(self.ClusterTotalRelativeActivity, self._demeth_act_minus_one, out=self._demeth_factor_buf)
+    self._demeth_factor_buf += 1.0
+    np.multiply(self.ClusterRelativeActivity, self.ReceptorDemethylationRate, out=self._demeth_buf)
+    self._demeth_buf *= self._demeth_factor_buf[:, None]
+
+    self._meth_buf -= self._demeth_buf
+    self._meth_buf *= SimulationTimeStep
+    self.Methylation += self._meth_buf
+
     # add Methylation noise
-    if not(self.MethylationNoiseSigma is None):
-      self.Methylation += SimulationTimeStep * self.MethylationNoiseSigma * (rng.random((self.CellNumber,self.ReceptorNumber)) - 0.5)
-    self.Methylation[self.Methylation < self.ReceptorMethylationMin] = self.ReceptorMethylationMin
-    self.Methylation[self.Methylation > self.ReceptorMethylationMax] = self.ReceptorMethylationMax
+    if self.MethylationNoiseSigma is not None:
+      self._meth_buf[:] = rng.random((self.CellNumber, self.ReceptorNumber))
+      self._meth_buf -= 0.5
+      self._meth_buf *= SimulationTimeStep * self.MethylationNoiseSigma
+      self.Methylation += self._meth_buf
+
+    np.clip(self.Methylation, self.ReceptorMethylationMin, self.ReceptorMethylationMax, out=self.Methylation)
 
   def override_parameters(self, Override):
     for item in vars(Override):
-      assert hasattr(self,item)
-      setattr(self,item,getattr(Override,item))
-        
+      assert hasattr(self, item)
+      setattr(self, item, getattr(Override, item))
 
 
 class MindRecords:
@@ -91,7 +151,7 @@ class MindRecords:
     self.ReceptorMethylationRate = np.zeros((CellNumber, ReceptorNumber, SampleNumber))
     self.CheY = np.zeros((CellNumber, SampleNumber))
     self.Iterator = 0
-  
+
   def reset(self, SampleNumber):
     CellNumber = self.LigandConcentration.shape[0]
     ReceptorNumber = self.LigandConcentration.shape[1]
@@ -101,6 +161,7 @@ class MindRecords:
     self.MethylationAdapted = np.zeros((CellNumber, ReceptorNumber, SampleNumber))
     self.ClusterRelativeActivity = np.zeros((CellNumber, ReceptorNumber, SampleNumber))
     self.ClusterTotalRelativeActivity = np.zeros((CellNumber, SampleNumber))
+    self.ReceptorMethylationRate = np.zeros((CellNumber, ReceptorNumber, SampleNumber))
     self.CheY = np.zeros((CellNumber, SampleNumber))
     self.Iterator = 0
 
@@ -128,7 +189,7 @@ class EcoliMind(CellMind):
 
     self.DemethylationActivationFactor = 70
     self.MethylationNoiseSigma = None
-    
+
     self.CheY = rng.random(CellNumber) + 5.5 #uM
 
     if not(Override is None):

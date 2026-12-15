@@ -10,13 +10,14 @@ import numpy as np
 
 rng = np.random.default_rng()
 
+
 class LineageRecords:
 
     def __init__(self, CellNumber, SampleNumber, SampleInterval):
         self.SampleInterval = SampleInterval
         self.Time = np.zeros(SampleNumber)
         self.Iterator = 0
-    
+
     def reset(self, SampleNumber):
         self.Time = np.zeros(SampleNumber)
         self.Iterator = 0
@@ -24,7 +25,7 @@ class LineageRecords:
 
 class SimpleEvolution:
 
-    def __init__(self, CellNumber, SampleNumber, SampleInterval,Override=None):
+    def __init__(self, CellNumber, SampleNumber, SampleInterval, Override=None):
         self.CellNumber = CellNumber
         self.Records = LineageRecords(CellNumber, SampleNumber, SampleInterval)
         self.BirthIndices = None
@@ -38,7 +39,7 @@ class SimpleEvolution:
 
     def update(self, CellBody, CellMind, World):
         self.update_birth_death(CellBody, World)
-        if np.any(self.BirthIndices):
+        if self.BirthIndices.size > 0:
             self.evolve_population(CellMind, CellBody, World)
 
     def record(self, Clock):
@@ -51,39 +52,50 @@ class SimpleEvolution:
         # self.BirthIndices = np.nonzero(np.logical_or(Winners, DividingCells))[0]
         self.BirthIndices = np.nonzero(DividingCells)[0]
         # Losers = CellBody.Position[:,0] < 50
-        DyingCells = np.any(CellBody.CellPoleAge > CellBody.CellPoleMaximumAge, axis=1)
+        pole_age = CellBody.CellPoleAge
+        DyingCells = np.maximum(pole_age[:, 0], pole_age[:, 1]) > CellBody.CellPoleMaximumAge
         # self.DeathIndices = np.nonzero(np.logical_or(Losers, DyingCells))[0]
         self.DeathIndices = np.nonzero(DyingCells)[0]
-        Difference = self.BirthIndices.__len__() - self.DeathIndices.__len__()
+        Difference = len(self.BirthIndices) - len(self.DeathIndices)
         if Difference > 0:
             self.DeathIndices = np.concatenate([self.DeathIndices, rng.integers(0, CellBody.CellNumber, Difference)])
         elif Difference < 0:
             self.BirthIndices = np.concatenate([self.BirthIndices, rng.integers(0, CellBody.CellNumber, -Difference)])
 
     def evolve_population(self, CellMind, CellBody, World):
-        # CellBody.Position[self.BirthIndices, 0] = World.Dimensions[0] * self.RespawnPosition
-        # CellBody.Position[self.DeathIndices, 0] = World.Dimensions[0] * self.RespawnPosition
-        CellBody.Position[self.DeathIndices, :] = CellBody.Position[self.BirthIndices, :]
-        CellMind.CheY[self.DeathIndices] = CellMind.CheY[self.BirthIndices] + \
-            (rng.random(self.BirthIndices.__len__()) - 0.5) * self.SdCheY
-        CellMind.CheY[CellMind.CheY < 1e-12] = 1e-12
-        CellMind.ReceptorMethylationRate[self.DeathIndices,:] = CellMind.ReceptorMethylationRate[self.BirthIndices,:] * \
-            np.exp((rng.random((self.BirthIndices.__len__(),CellMind.ReceptorNumber)) - 0.5) * self.SdReceptorMethylationRate)
-        CellMind.ReceptorMethylationRate[CellMind.ReceptorMethylationRate < 0] = 0
-        # CellMind.ResetReceptorMethylation[self.DeathIndices] = True
-        # CellMind.ResetReceptorMethylation[self.BirthIndices] = True
-        CellBody.CellPoleAge[self.DeathIndices,:] = CellBody.CellPoleAge[self.BirthIndices,:] * 1
-        CellBody.CellPoleAge[self.DeathIndices,0] = 0
-        CellBody.CellPoleAge[self.BirthIndices,1] = 0
-        CellBody.LigandConsumedIntegrated[self.BirthIndices,:] = 0
-        CellBody.LigandConsumedIntegrated[self.DeathIndices,:] = 0
-        CellBody.CellSize[self.BirthIndices] = 1
-        CellBody.CellSize[self.DeathIndices] = 1
+        birth_idx = self.BirthIndices
+        death_idx = self.DeathIndices
+        n_events = len(birth_idx)
+        # CellBody.Position[birth_idx, 0] = World.Dimensions[0] * self.RespawnPosition
+        # CellBody.Position[death_idx, 0] = World.Dimensions[0] * self.RespawnPosition
+        CellBody.Position[death_idx, :] = CellBody.Position[birth_idx, :]
+        CellMind.CheY[death_idx] = CellMind.CheY[birth_idx] + (rng.random(n_events) - 0.5) * self.SdCheY
+        np.clip(CellMind.CheY, 1e-12, None, out=CellMind.CheY)
+        CellMind.ReceptorMethylationRate[death_idx, :] = CellMind.ReceptorMethylationRate[birth_idx, :] * np.exp(
+            (rng.random((n_events, CellMind.ReceptorNumber)) - 0.5) * self.SdReceptorMethylationRate
+        )
+        np.clip(CellMind.ReceptorMethylationRate, 0.0, None, out=CellMind.ReceptorMethylationRate)
+        if hasattr(CellMind, 'ClusterRelativeActivityEquilibrium'):
+            eq = CellMind.ClusterRelativeActivityEquilibrium[None, :]
+            CellMind.ReceptorDemethylationRate[death_idx, :] = (
+                CellMind.ReceptorMethylationRate[death_idx, :]
+                * (1.0 - eq)
+                / (eq * (eq * (CellMind.DemethylationActivationFactor - 1.0) + 1.0))
+            )
+        # CellMind.ResetReceptorMethylation[death_idx] = True
+        # CellMind.ResetReceptorMethylation[birth_idx] = True
+        CellBody.CellPoleAge[death_idx, :] = CellBody.CellPoleAge[birth_idx, :]
+        CellBody.CellPoleAge[death_idx, 0] = 0
+        CellBody.CellPoleAge[birth_idx, 1] = 0
+        CellBody.LigandConsumedIntegrated[birth_idx, :] = 0
+        CellBody.LigandConsumedIntegrated[death_idx, :] = 0
+        CellBody.CellSize[birth_idx] = 1
+        CellBody.CellSize[death_idx] = 1
 
     def override_parameters(self, Override):
         for item in vars(Override):
-            assert hasattr(self,item)
-            setattr(self,item,getattr(Override,item))
+            assert hasattr(self, item)
+            setattr(self, item, getattr(Override, item))
 
 
 class NoEvolution:
